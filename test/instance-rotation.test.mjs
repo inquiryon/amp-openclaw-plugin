@@ -272,6 +272,11 @@ describe('K2.3 — a refused or failed policy check that may have reached agent-
     ['HTTP 400 call_limit_reached (native string, wrong status)', { status: 400, body: { error: 'call_limit_reached' } }],
     ['HTTP 401 authentication_required (not emitted by proxy_hitl)', { status: 401, body: { error: 'authentication_required' } }],
     ['HTTP 400 org_id_required (not emitted by proxy_hitl)', { status: 400, body: { error: 'org_id_required' } }],
+    // M-b: action_id codes deliberately retire (proxy_hitl forwards upstream status/body, so
+    // they cannot prove backend-only provenance; a 409 refers to an existing, possibly pending binding).
+    ['HTTP 409 action_id_conflict', { status: 409, body: { error: 'action_id_conflict' } }],
+    ['HTTP 400 action_id_required', { status: 400, body: { error: 'action_id_required' } }],
+    ['HTTP 400 invalid_action_id', { status: 400, body: { error: 'invalid_action_id' } }],
     // F3: the backend refuses the instance itself — a fresh one is needed anyway.
     ['HTTP 403 instance_not_owned', { status: 403, body: { error: 'instance_not_owned' } }],
     ['HTTP 400 invalid_caller_id', { status: 400, body: { error: 'invalid_caller_id' } }],

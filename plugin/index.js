@@ -996,6 +996,11 @@ async function requestAndAwaitDecision(instanceId, tool, params, { signal, actio
 // body shape, as emitted by backend fix/hitl-phase0 @ 1789116 (F1). Everything
 // else retires. instance_not_owned / invalid_caller_id retire too (F3): the
 // backend refuses that instance, so only a fresh one can work.
+// action_id_conflict (409), action_id_required / invalid_action_id (400) are
+// deliberately NOT listed: they retire. proxy_hitl forwards upstream status and
+// body unchanged, so status+string cannot prove provenance, and a 409 conflict
+// refers to an existing (possibly pending) binding. Any future exception needs
+// a verified backend-only provenance marker. Pinned in instance-rotation tests.
 // 4xx: `_enforce_session_security` (API key) and `proxy_hitl` (call limit,
 // callback and assignee validation).
 const BACKEND_NATIVE_4XX = new Map([
