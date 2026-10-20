@@ -297,6 +297,8 @@ describe('K2.3 — a refused or failed policy check that may have reached agent-
     ['401 api_key_required', { status: 401, body: { error: 'api_key_required' } }],
     ['400 callback_url_required', { status: 400, body: { error: 'callback_url_required' } }],
     ['400 invalid_hitl_assignee', { status: 400, body: { error: 'invalid_hitl_assignee' } }],
+    ['400 org_required', { status: 400, body: { error: 'org_required' } }],
+    ['400 invalid_agent_name', { status: 400, body: { error: 'invalid_agent_name' } }],
     ['policy_error policy_invalid_hitl_assignee', ok({ policy: 'eval', eval_decision: 'hitl', status: 'policy_error', reason: 'policy_invalid_hitl_assignee', message: 'bad who' })],
     ['policy_error policy_missing_hitl_routing', ok({ policy: 'eval', eval_decision: 'hitl', status: 'policy_error', reason: 'policy_missing_hitl_routing', message: 'Missing who' })],
     ['no_policy policy_configured:false', ok({ status: 'no_policy', policy_configured: false })],

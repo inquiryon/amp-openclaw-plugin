@@ -212,7 +212,7 @@ describe('LOW2 — request-side HTTP 4xx is a rejection, not an outage', () => {
 describe('pollHitlDecision — A4 fail fast on rejected polls', () => {
   const approve = { status: 200, body: { status: 'complete', resolution: 'approve', workitem_id: 'wi-1' } };
 
-  for (const code of [400, 401, 403, 404, 429]) {
+  for (const code of [400, 401, 403, 404]) {
     test(`poll ${code} blocks fast`, (t) => withPlugin(t, 'hitl_approve', async (p) => {
       p.stub.script('GET /api/hitl/get-decision', [{ status: code, body: { error: `stub ${code}` } }]);
       const res = await p.callTool('exec', { command: 'echo hi' });
@@ -318,7 +318,7 @@ const MATRIX = [
   { mode: 'hitl_cancelled', expect: 'block' },
   // 2 pending polls then approve: needs the 50 ms poll interval (A3) to fit the 3 s timeout.
   { mode: 'hitl_slow', expect: 'allow' },
-  { mode: 'poll429', expect: 'block' },
+  { mode: 'poll429', expect: 'block' }, // retried until the HITL window ends, then blocks (R2#6)
 ];
 
 describe('modes matrix', () => {

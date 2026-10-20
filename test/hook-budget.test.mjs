@@ -171,3 +171,18 @@ for (const [name, apiConfig] of [
     assert.match(res.blockReason, /timed out waiting for human approval/);
   });
 }
+
+test('M3: registered timeoutMs never exceeds 600000', async (t) => {
+  const p = await load(t, { config: { HITL_TIMEOUT_MINUTES: 10 } });
+  assert.ok(p.opts.before_tool_call.timeoutMs <= 600_000, String(p.opts.before_tool_call.timeoutMs));
+});
+
+test('M9: before_tool_call is registered even when logger is missing and registerCli throws', async (t) => {
+  const p = await loadPlugin({
+    mode: 'allow',
+    apiOverrides: { logger: undefined, registerCli() { throw new Error('cli boom'); } },
+  });
+  t.after(() => p.cleanup());
+  assert.equal(typeof p.handlers.before_tool_call, 'function');
+  assert.deepEqual(await p.callTool('exec', { command: 'echo hi' }), {});
+});

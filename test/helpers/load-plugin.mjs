@@ -31,6 +31,7 @@ function makeFakeRuntime(calls) {
  * @param {string} [options.configText] raw amp_config.json contents (e.g. invalid JSON)
  * @param {object} [options.runtime]   replaces the fake api.runtime
  * @param {object} [options.stub]      reuse an existing stub (not closed by cleanup)
+ * @param {object} [options.apiOverrides] fields merged over the fake api (e.g. {logger: undefined})
  * @param {object} [options.apiConfig] OpenClaw config exposed as api.config (operator hook overrides)
  */
 export async function loadPlugin(options = {}) {
@@ -86,6 +87,7 @@ export async function loadPlugin(options = {}) {
       handlers[name] = fn;
       opts[name] = hookOpts;
     },
+    ...options.apiOverrides,
   };
   mod.register(fakeApi);
 
