@@ -72,13 +72,28 @@ const HITL_TIMEOUT_MS = positiveNumber(config?.HITL_TIMEOUT_MINUTES, 10) * 60 * 
 const HITL_POLL_INTERVAL_MS = positiveNumber(config?.HITL_POLL_INTERVAL_MS, 3000);
 // Requested before_tool_call budget: the HITL window plus slack for the
 // request/log round-trips. An operator override in openclaw.json wins.
-const HOOK_TIMEOUT_MS = HITL_TIMEOUT_MS + 30_000;
+// Capped at the host's 600 s operator limit so we never rely on plugin opts being uncapped.
+const HOOK_TIMEOUT_MS = Math.min(HITL_TIMEOUT_MS + 30_000, 600_000);
+
+// Plugin/host version, sent on every AMP request (plan 01 M8) so the backend can count old copies.
+const PLUGIN_VERSION = (() => {
+  try { return JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || 'unknown'; }
+  catch { return 'unknown'; }
+})();
+let _hostVersion = 'unknown';
+/** Headers for every AMP request. */
+const ampHeaders = (extra = {}) => ({
+  'X-API-Key': getAmpApiKey(),
+  'X-AMP-Plugin-Version': PLUGIN_VERSION,
+  'X-AMP-Host-Version': _hostVersion,
+  ...extra,
+});
 
 const PLUGIN_ID = 'amp-governance';
 // Per-call budget (lock wait + request + HITL poll). Starts as the HITL window;
 // register() cuts it below a shorter operator hook timeout so the plugin
 // returns its own block (and frees the instance slot) before the host does.
-let _callBudgetMs = HITL_TIMEOUT_MS;
+let _callBudgetMs = Math.min(HITL_TIMEOUT_MS, HOOK_TIMEOUT_MS - 5000);
 let _hookBudgetLimitMs = null; // operator before_tool_call timeout, when it binds
 // Deadline of the before_tool_call in progress, so log/init writes made on its
 // behalf are never waited on past its budget (LOW1: late logs are fire-and-forget).
@@ -335,7 +350,7 @@ async function ensureInstance(signal) {
     const apiKey = getAmpApiKey();
     const res = await fetch(initUrl, {
       method: 'POST',
-      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+      headers: ampHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         agent_name: config.AGENT_NAME,
         org_id:     config.AMP_ORG_ID,
@@ -386,7 +401,7 @@ async function postLog(instanceId, message, level) {
     const apiKey = getAmpApiKey();
     const res = await fetch(buildAmpUrl('/api/log'), {
       method: 'POST',
-      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+      headers: ampHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         instance_id: instanceId,
         service:     config.AGENT_NAME,
@@ -543,7 +558,7 @@ async function requestHitlEval(instanceId, tool, params, actionId, { signal, dea
   const { tool: normTool, action: normAction } = normalizeTool(tool, params);
   const res = await fetch(buildAmpUrl('/api/hitl/request'), {
     method: 'POST',
-    headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+    headers: ampHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       caller_id:  instanceId,
       instance_id: instanceId,
@@ -590,7 +605,7 @@ function sleep(ms, signal) {
 }
 
 // Poll statuses that will not change by retrying (auth, unknown route, call limit).
-const POLL_FATAL_STATUS = new Set([400, 401, 403, 404, 429]);
+const POLL_FATAL_STATUS = new Set([400, 401, 403, 404]);
 
 /** A6: the correlated poll cannot be trusted (no echo, or no work item in time). */
 class ActionIdCorrelationError extends Error {}
@@ -688,8 +703,14 @@ async function fetchDecisionBody(apiKey, callerId, actionId, signal, deadline) {
   const actionQuery = actionId ? `&action_id=${encodeURIComponent(actionId)}` : '';
   const res = await fetch(
     `${buildAmpUrl('/api/hitl/get-decision')}?caller_id=${encodeURIComponent(callerId)}${actionQuery}`,
-    { headers: { 'X-API-Key': apiKey }, signal: requestSignal(signal, deadline) }
+    { headers: ampHeaders(), signal: requestSignal(signal, deadline) }
   );
+  if (res.status === 429) {
+    // R2#6: shared egress IPs hit the rate limit; back off one interval and retry.
+    console.warn('[AMP Governance] get-decision returned 429, backing off...');
+    await sleep(Math.min(HITL_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())), signal);
+    return null;
+  }
   if (POLL_FATAL_STATUS.has(res.status)) {
     throw new PollFatalError(res.status, await res.text().catch(() => ''));
   }
@@ -730,7 +751,7 @@ function checkActionIdWatchdog(actionId, bound, started) {
  * Poll /api/hitl/get-decision until this call's work item is complete (or
  * cancelled) or the call's deadline passes. Binds to `boundWorkitemId`, else to the
  * first unseen workitem_id in a pending body (see classifyDecision).
- * Throws PollFatalError on HTTP 400/401/403/404/429; other failures keep polling.
+ * Throws PollFatalError on HTTP 400/401/403/404; other failures keep polling.
  * Rejects as soon as `signal` aborts (run cancelled). A bound id stays in the
  * instance set on every exit, so an abandoned work item is never accepted later.
  */
@@ -792,7 +813,7 @@ function finishInstance(instanceId) {
   try { url = buildAmpUrl('/api/agent/setState'); } catch { return; }
   fetch(url, {
     method: 'POST',
-    headers: { 'X-API-Key': getAmpApiKey(), 'Content-Type': 'application/json' },
+    headers: ampHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ agent_name: config.AGENT_NAME, instance_id: instanceId, state: 'finished' }),
     signal: AbortSignal.timeout(AMP_REQUEST_TIMEOUT_MS),
   })
@@ -916,7 +937,7 @@ async function governedCall(tool, params, { signal, toolCallId, deadline }) {
   await ampLog(instanceId, `Tool call: ${tool} | Input: ${paramSummary}`);
   await ampLog(instanceId, `Policy check: ${tool} | ${paramSummary}`);
 
-  const actionId = ACTION_ID_CORRELATION ? (toolCallId || randomUUID()) : null;
+  const actionId = randomUUID(); // R1 H3: fresh uuid4 per call, never the LLM tool_call_id
   // F4: retire unless an outcome explicitly says the instance is clean; decided in
   // `finally` so no throw (even from the catch block) can skip it.
   let retire = true;
@@ -983,6 +1004,8 @@ const BACKEND_NATIVE_4XX = new Map([
   ['api_key_required', 401],
   ['callback_url_required', 400],
   ['invalid_hitl_assignee', 400],
+  ['org_required', 400],
+  ['invalid_agent_name', 400],
 ]);
 // 200 policy_error from `_validate_effective_hitl_routing`, returned by
 // `proxy_hitl` with policy:'eval' / eval_decision:'hitl'.
@@ -1099,7 +1122,8 @@ async function awaitHitlDecision(instanceId, tool, { signal, actionId, deadline,
   notifyUser(_lastSender, `I need a reviewer to approve "${tool}" before I can proceed. I'll follow up once the decision is made — this may take a few minutes.`).catch(() => {});
   let decision;
   try {
-    decision = await pollHitlDecision(instanceId, { signal, boundWorkitemId, actionId, deadline });
+    // the id is always sent on the request; polls are scoped only in correlated mode
+    decision = await pollHitlDecision(instanceId, { signal, boundWorkitemId, actionId: ACTION_ID_CORRELATION ? actionId : null, deadline });
   } catch (err) {
     // The wait ended without an accepted decision: retire the instance (K2.3).
     return blockOutcome(await pollFailureMessage(err, instanceId, tool, signal), true);
@@ -1342,17 +1366,30 @@ export default {
   name: 'AMP Governance',
   description: 'AMP transparency, accountability, and HITL integration for OpenClaw',
   register(api) {
-    api.logger.info('AMP Governance registered. Phase 4 - eval policy enforcement active.');
     _runtime = api.runtime;
+    _hostVersion = String(api.runtime?.version ?? api.version ?? 'unknown');
 
+    // M9: the governance hook goes first. A throw anywhere below makes the host roll the
+    // plugin back and tools would run ungoverned; everything else is best-effort.
+    api.on('before_tool_call', async (event, ctx) => {
+      // C10: one budget per call, shared by the lock wait and the HITL poll.
+      const callDeadline = Date.now() + _callBudgetMs;
+      return _callScope.run({ deadline: callDeadline }, () => beforeToolCall(event, ctx, callDeadline));
+    }, { timeoutMs: HOOK_TIMEOUT_MS });
+    try { api.logger?.info?.('AMP Governance registered. Phase 4 - eval policy enforcement active.'); } catch {}
+    try { registerRest(api); } catch (err) { console.error(`[AMP Governance] non-governance registration failed: ${describeThrown(err)}`); }
+  },
+};
+
+function registerRest(api) {
     // ── HOOK BUDGET: fit inside a shorter operator hook timeout (A3) ─────────
     // Recomputed on every register() so a removed/raised override does not linger.
-    _callBudgetMs = HITL_TIMEOUT_MS;
     _hookBudgetLimitMs = null;
     const override = operatorHookTimeoutMs(api.config);
+    const limit = override ?? HOOK_TIMEOUT_MS;
+    const margin = Math.min(5000, 0.25 * limit);
+    _callBudgetMs = Math.min(HITL_TIMEOUT_MS, limit - margin);
     if (override !== null) {
-      const margin = Math.min(5000, 0.25 * override);
-      _callBudgetMs = Math.min(HITL_TIMEOUT_MS, override - margin);
       if (_callBudgetMs < HITL_TIMEOUT_MS) _hookBudgetLimitMs = override;
       if (override < HOOK_TIMEOUT_MS) {
         const msg = `AMP Governance: plugins.entries.${PLUGIN_ID}.hooks.timeouts.before_tool_call=${override}ms is shorter than HITL_TIMEOUT_MINUTES + 30 s (${HOOK_TIMEOUT_MS}ms); AMP reviews longer than ~${Math.round(_callBudgetMs / 1000)}s will be blocked. Raise it (max 600000).`;
@@ -1403,13 +1440,6 @@ export default {
       }
     });
 
-    // ── BEFORE TOOL CALL: governance check + logging ─────────────────────────
-    api.on('before_tool_call', async (event, ctx) => {
-      // C10: one budget per call, shared by the lock wait and the HITL poll.
-      const callDeadline = Date.now() + _callBudgetMs;
-      return _callScope.run({ deadline: callDeadline }, () => beforeToolCall(event, ctx, callDeadline));
-    }, { timeoutMs: HOOK_TIMEOUT_MS });
-
     // ── AFTER TOOL CALL: result logging ──────────────────────────────────────
     api.on('after_tool_call', async (event) => {
       const tool = event.toolName || event.name || 'unknown-tool';
@@ -1438,5 +1468,4 @@ export default {
         await ampLog(instanceId, `Agent reply: ${preview}`);
       }
     });
-  },
-};
+}

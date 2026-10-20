@@ -210,7 +210,8 @@ export async function startStub() {
       path: u.pathname,
       query,
       body,
-      headers: { 'x-api-key': req.headers['x-api-key'], 'x-amp-plugin-version': req.headers['x-amp-plugin-version'], 'x-amp-host-version': req.headers['x-amp-host-version'] },
+      headers: Object.fromEntries(['x-api-key', 'x-amp-plugin-version', 'x-amp-host-version']
+        .filter((h) => req.headers[h] !== undefined).map((h) => [h, req.headers[h]])),
     });
     send(res, req, routeResponse(state, req.method, u.pathname, body, query));
   });

@@ -63,7 +63,7 @@ Alternatively, log in to AMP at `https://amp.inquiryon.com` → **Agents** → *
 openclaw plugins install @inquiryon/amp-governance
 ```
 
-You'll see a security warning about network access — this is expected; the plugin sends tool call details to AMP for policy evaluation. The installer continues automatically. A successful install ends with:
+You'll see a security warning about network access — this is expected; the plugin sends tool call details to AMP for policy evaluation. The installer continues automatically. For a non-interactive install (CI, scripts), add `--accept-capabilities`: `openclaw plugins install @inquiryon/amp-governance --accept-capabilities`. A successful install ends with:
 
 ```
 Installed plugin: openclaw-amp-governance

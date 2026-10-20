@@ -104,6 +104,7 @@ describe('K2.3 — a call that ends without its decision retires the instance', 
     ac.abort();
     assert.equal((await aP).block, true);
     aEnded();
+    await waitFor(() => finished(p, 'inst-1').length === 1, 'A retired before the poll snapshot');
     await assertCallBSafe(p, p.stub.count('GET', '/api/hitl/get-decision'));
   });
 

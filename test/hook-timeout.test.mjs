@@ -30,7 +30,7 @@ test('registers before_tool_call with timeoutMs = HITL + 30s', async (t) => {
 
 test('invalid HITL_TIMEOUT_MINUTES falls back to 10 minutes', async (t) => {
   const p = await load(t, { HITL_TIMEOUT_MINUTES: 'abc' });
-  assert.equal(p.opts.before_tool_call?.timeoutMs, 10 * 60_000 + 30_000);
+  assert.equal(p.opts.before_tool_call?.timeoutMs, 600_000); // M3: min(HITL + 30 s, 600 s)
 });
 
 test('HITL_POLL_INTERVAL_MS is honoured', async (t) => {
